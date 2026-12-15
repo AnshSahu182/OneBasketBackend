@@ -40,7 +40,7 @@ app.include_router(announcements_router)
 app.include_router(complaints_router)
 
 
-@app.get("/health", tags=["Health"])
+@app.api_route("/health", methods=["GET", "HEAD"], tags=["Health"])
 async def health_check():
     db_status = "disconnected"
     if db_state.db is not None:
