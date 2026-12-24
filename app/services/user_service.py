@@ -19,9 +19,10 @@ def _parse_object_id(value: str, label: str = "user_id") -> ObjectId:
         )
 
 
-def _to_user_response(doc: dict) -> UserResponse:
+def _to_user_response(doc: dict, society_name: str | None = None) -> UserResponse:
     society_id = doc.get("society_id")
     now = datetime.now(timezone.utc)
+    gov_wings = doc.get("gov_wings", []) if doc.get("role") == "secretary" else []
     return UserResponse(
         id=str(doc["_id"]),
         name=doc["name"],
@@ -30,10 +31,32 @@ def _to_user_response(doc: dict) -> UserResponse:
         role=doc["role"],
         flat_no=doc.get("flat_no", ""),
         wing_no=doc.get("wing_no", ""),
+        gov_wings=gov_wings,
         society_id=str(society_id) if society_id is not None else None,
+        society_name=society_name,
         created_at=doc.get("created_at", now),
         updated_at=doc.get("updated_at", now),
     )
+
+
+async def _get_society_name(
+    society_id: ObjectId | str | None,
+    db: AsyncIOMotorDatabase,
+) -> str | None:
+    if society_id is None:
+        return None
+    society_oid = society_id if isinstance(society_id, ObjectId) else _parse_object_id(society_id, "society_id")
+    society = await db["societies"].find_one({"_id": society_oid}, {"name": 1})
+    return society.get("name") if society else None
+
+
+async def _get_governed_wings(user_id: str, db: AsyncIOMotorDatabase) -> list[str]:
+    """Return governed wings for a secretary, or [] if governing the whole society."""
+    oid = _parse_object_id(user_id)
+    user = await db["users"].find_one({"_id": oid}, {"role": 1, "gov_wings": 1})
+    if user and user.get("role") == "secretary":
+        return user.get("gov_wings") or []
+    return []
 
 
 async def get_profile(user_id: str, db: AsyncIOMotorDatabase) -> UserResponse:
@@ -41,18 +64,26 @@ async def get_profile(user_id: str, db: AsyncIOMotorDatabase) -> UserResponse:
     user = await db["users"].find_one({"_id": oid})
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    return _to_user_response(user)
+    society_name = await _get_society_name(user.get("society_id"), db)
+    return _to_user_response(user, society_name)
 
 
 async def create_resident(
     body: ResidentCreate,
     society_id: str | None,
+    secretary_id: str,
     db: AsyncIOMotorDatabase,
 ) -> UserResponse:
     if not society_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Secretary is not assigned to a society",
+        )
+    gov_wings = await _get_governed_wings(secretary_id, db)
+    if gov_wings and body.wing_no not in gov_wings:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Secretary does not govern this wing",
         )
     society_oid = _parse_object_id(society_id, "society_id")
     now = datetime.now(timezone.utc)
@@ -75,11 +106,13 @@ async def create_resident(
             detail="Phone number already registered",
         )
     doc["_id"] = result.inserted_id
-    return _to_user_response(doc)
+    society_name = await _get_society_name(society_oid, db)
+    return _to_user_response(doc, society_name)
 
 
 async def list_residents(
     society_id: str | None,
+    secretary_id: str,
     flat_no: str | None,
     wing_no: str | None,
     db: AsyncIOMotorDatabase,
@@ -90,20 +123,30 @@ async def list_residents(
             detail="Secretary is not assigned to a society",
         )
     society_oid = _parse_object_id(society_id, "society_id")
+    gov_wings = await _get_governed_wings(secretary_id, db)
     query: dict = {"society_id": society_oid, "role": "resident"}
     if flat_no:
         query["flat_no"] = flat_no
-    if wing_no:
+    if gov_wings:
+        if wing_no:
+            if wing_no not in gov_wings:
+                return []
+            query["wing_no"] = wing_no
+        else:
+            query["wing_no"] = {"$in": gov_wings}
+    elif wing_no:
         query["wing_no"] = wing_no
 
+    society_name = await _get_society_name(society_oid, db)
     cursor = db["users"].find(query)
-    return [_to_user_response(doc) async for doc in cursor]
+    return [_to_user_response(doc, society_name) async for doc in cursor]
 
 
 async def update_resident(
     user_id: str,
     body: ResidentUpdate,
     society_id: str | None,
+    secretary_id: str,
     db: AsyncIOMotorDatabase,
 ) -> UserResponse:
     if not society_id:
@@ -113,9 +156,16 @@ async def update_resident(
         )
     oid = _parse_object_id(user_id)
     society_oid = _parse_object_id(society_id, "society_id")
+    gov_wings = await _get_governed_wings(secretary_id, db)
     updates = body.model_dump(exclude_unset=True)
     if "phone_number" in updates and updates["phone_number"] is not None:
         updates["phone_number"] = updates["phone_number"].strip()
+
+    if gov_wings and "wing_no" in updates and updates["wing_no"] not in gov_wings:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Secretary does not govern this wing",
+        )
 
     if not updates:
         raise HTTPException(
@@ -124,10 +174,13 @@ async def update_resident(
         )
 
     updates["updated_at"] = datetime.now(timezone.utc)
+    filter_query: dict = {"_id": oid, "society_id": society_oid, "role": "resident"}
+    if gov_wings:
+        filter_query["wing_no"] = {"$in": gov_wings}
 
     try:
         updated = await db["users"].find_one_and_update(
-            {"_id": oid, "society_id": society_oid, "role": "resident"},
+            filter_query,
             {"$set": updates},
             return_document=True,
         )
@@ -139,12 +192,14 @@ async def update_resident(
 
     if updated is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resident not found")
-    return _to_user_response(updated)
+    society_name = await _get_society_name(society_oid, db)
+    return _to_user_response(updated, society_name)
 
 
 async def delete_resident(
     user_id: str,
     society_id: str | None,
+    secretary_id: str,
     db: AsyncIOMotorDatabase,
 ) -> None:
     if not society_id:
@@ -154,8 +209,11 @@ async def delete_resident(
         )
     oid = _parse_object_id(user_id)
     society_oid = _parse_object_id(society_id, "society_id")
-    result = await db["users"].delete_one(
-        {"_id": oid, "society_id": society_oid, "role": "resident"}
-    )
+    gov_wings = await _get_governed_wings(secretary_id, db)
+    filter_query: dict = {"_id": oid, "society_id": society_oid, "role": "resident"}
+    if gov_wings:
+        filter_query["wing_no"] = {"$in": gov_wings}
+
+    result = await db["users"].delete_one(filter_query)
     if result.deleted_count == 0:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resident not found")

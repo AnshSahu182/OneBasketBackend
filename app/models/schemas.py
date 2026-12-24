@@ -77,7 +77,9 @@ class UserResponse(BaseModel):
     role: Literal["admin", "secretary", "resident"]
     flat_no: str
     wing_no: str
+    gov_wings: list[str] = Field(default_factory=list)
     society_id: str | None
+    society_name: str | None = None
     created_at: datetime
     updated_at: datetime
 

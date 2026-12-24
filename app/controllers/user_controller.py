@@ -16,7 +16,12 @@ async def create_resident_controller(
     current_user: dict,
     db: AsyncIOMotorDatabase,
 ) -> UserResponse:
-    return await user_service.create_resident(body, current_user.get("society_id"), db)
+    return await user_service.create_resident(
+        body,
+        current_user.get("society_id"),
+        current_user["_id"],
+        db,
+    )
 
 
 async def list_residents_controller(
@@ -27,6 +32,7 @@ async def list_residents_controller(
 ) -> list[UserResponse]:
     return await user_service.list_residents(
         current_user.get("society_id"),
+        current_user["_id"],
         flat_no,
         wing_no,
         db,
@@ -43,6 +49,7 @@ async def update_resident_controller(
         user_id,
         body,
         current_user.get("society_id"),
+        current_user["_id"],
         db,
     )
 
@@ -52,4 +59,9 @@ async def delete_resident_controller(
     current_user: dict,
     db: AsyncIOMotorDatabase,
 ) -> None:
-    await user_service.delete_resident(user_id, current_user.get("society_id"), db)
+    await user_service.delete_resident(
+        user_id,
+        current_user.get("society_id"),
+        current_user["_id"],
+        db,
+    )
