@@ -8,7 +8,6 @@ from fastapi import HTTPException, status
 
 from app.core.config import settings
 
-
 @dataclass(frozen=True)
 class CloudinaryConfig:
     cloud_name: str
