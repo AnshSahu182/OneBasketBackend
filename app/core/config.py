@@ -40,6 +40,8 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:3000,http://localhost:5173"
 
+    CLOUDINARY_URL: str = ""
+
     @property
     def OTP_EXPIRE_SECONDS(self) -> int:
         return self.OTP_EXPIRE_MINUTES * 60

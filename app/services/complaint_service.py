@@ -10,6 +10,8 @@ from fastapi import HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import DESCENDING
 
+from app.core.cloudinary import fetch_image_bytes, upload_image_bytes
+from app.core.config import settings
 from app.core.pagination import build_next_cursor, parse_cursor
 from app.models.schemas import (
     ComplaintActivity,
@@ -263,15 +265,25 @@ async def upload_photo_bytes(
     if datetime.now(timezone.utc) > expires_at:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail="Upload URL expired")
 
+    update_fields: dict[str, Any] = {
+        "uploaded": True,
+        "uploaded_at": datetime.now(timezone.utc),
+    }
+    if settings.CLOUDINARY_URL:
+        uploaded = await upload_image_bytes(
+            payload,
+            folder=f"onebasket/complaints/{photo_doc['society_id']}",
+            content_type=content_type,
+        )
+        update_fields["cloudinary_url"] = uploaded["secure_url"]
+        update_fields["cloudinary_public_id"] = uploaded["public_id"]
+        update_fields["data"] = None
+    else:
+        update_fields["data"] = Binary(payload)
+
     await db["complaint_photos"].update_one(
         {"_id": photo_doc["_id"]},
-        {
-            "$set": {
-                "data": Binary(payload),
-                "uploaded": True,
-                "uploaded_at": datetime.now(timezone.utc),
-            }
-        },
+        {"$set": update_fields},
     )
 
 
@@ -284,9 +296,13 @@ async def get_photo_bytes(
     query["key"] = photo_key
     query["uploaded"] = True
     photo_doc = await db["complaint_photos"].find_one(query)
-    if photo_doc is None or not photo_doc.get("data"):
+    if photo_doc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
-    return bytes(photo_doc["data"])
+    if photo_doc.get("cloudinary_url"):
+        return await fetch_image_bytes(photo_doc["cloudinary_url"])
+    if photo_doc.get("data"):
+        return bytes(photo_doc["data"])
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
 
 
 async def submit_complaint(

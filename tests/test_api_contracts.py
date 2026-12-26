@@ -584,3 +584,60 @@ def test_products_and_orders_flow(client_and_db) -> None:
     assert society_orders.status_code == 200
     wings = [o["wing_no"] for o in society_orders.json()["items"]]
     assert wings == ["A", "B"]
+
+
+def test_complaint_photos_use_cloudinary_when_configured(client_and_db, monkeypatch) -> None:
+    from app.core.config import settings
+    from app.services import complaint_service
+
+    client, fake_db = client_and_db
+    res1_headers = {"Authorization": f"Bearer {_login(client, '9000000002')['access_token']}"}
+    res2_headers = {"Authorization": f"Bearer {_login(client, '9000000003')['access_token']}"}
+
+    monkeypatch.setattr(settings, "CLOUDINARY_URL", "cloudinary://123456:secret@demo")
+
+    captured: dict = {}
+
+    async def fake_upload(payload: bytes, *, folder: str, content_type: str = "image/jpeg", filename: str = "photo.jpg") -> dict[str, str]:
+        captured["payload"] = payload
+        captured["folder"] = folder
+        captured["content_type"] = content_type
+        return {
+            "secure_url": "https://res.cloudinary.com/demo/image/upload/v1/onebasket/test.jpg",
+            "public_id": "onebasket/test",
+        }
+
+    async def fake_fetch(url: str) -> bytes:
+        captured["fetched_url"] = url
+        return b"\xff\xd8\xff\xe0cloudinary-bytes"
+
+    monkeypatch.setattr(complaint_service, "upload_image_bytes", fake_upload)
+    monkeypatch.setattr(complaint_service, "fetch_image_bytes", fake_fetch)
+
+    presign = client.post("/complaints/photos", json={"content_type": "image/jpeg"}, headers=res1_headers)
+    assert presign.status_code == 201
+    upload_url = presign.json()["upload_url"]
+    photo_key = presign.json()["key"]
+
+    put_res = client.put(upload_url, content=b"\xff\xd8\xff\xe0raw-jpeg", headers={"Content-Type": "image/jpeg"})
+    assert put_res.status_code == 204
+    assert captured["payload"] == b"\xff\xd8\xff\xe0raw-jpeg"
+    assert captured["folder"].startswith("onebasket/complaints/")
+
+    photo_doc = fake_db["complaint_photos"].docs[-1]
+    assert photo_doc["cloudinary_url"] == "https://res.cloudinary.com/demo/image/upload/v1/onebasket/test.jpg"
+    assert photo_doc["data"] is None
+
+    submitted = client.post(
+        "/complaints/submissions",
+        json={"text": "[plumbing] Cloudinary pipe photo", "photos": [photo_key]},
+        headers=res1_headers,
+    )
+    assert submitted.status_code == 201
+
+    get_res = client.get(submitted.json()["photos"][0], headers=res1_headers)
+    assert get_res.status_code == 200
+    assert get_res.content == b"\xff\xd8\xff\xe0cloudinary-bytes"
+    assert captured["fetched_url"] == "https://res.cloudinary.com/demo/image/upload/v1/onebasket/test.jpg"
+
+    assert client.get(submitted.json()["photos"][0], headers=res2_headers).status_code == 404
