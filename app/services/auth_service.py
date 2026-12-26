@@ -136,3 +136,21 @@ async def refresh_tokens(refresh_token: str, db: AsyncIOMotorDatabase) -> TokenR
         refresh_token=new_refresh_token,
         expires_in=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
+
+
+async def logout_user(refresh_token: str, db: AsyncIOMotorDatabase) -> None:
+    """Revoke the given refresh token server-side if valid and active."""
+    payload = decode_refresh_token(refresh_token)
+    if payload is None:
+        return
+
+    user_id = payload.get("sub")
+    try:
+        oid = ObjectId(user_id)
+    except (InvalidId, TypeError):
+        return
+
+    await db["users"].update_one(
+        {"_id": oid, "refresh_token": refresh_token},
+        {"$set": {"refresh_token": None, "access_token": None, "updated_at": datetime.now(timezone.utc)}},
+    )

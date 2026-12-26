@@ -9,6 +9,8 @@ from app.routes.admin_routes import router as admin_router
 from app.routes.announcement_routes import router as announcements_router
 from app.routes.auth_routes import router as auth_router
 from app.routes.complaint_routes import router as complaints_router
+from app.routes.order_routes import router as orders_router
+from app.routes.product_routes import router as products_router
 from app.routes.user_routes import router as users_router
 
 
@@ -38,6 +40,8 @@ app.include_router(admin_router)
 app.include_router(users_router)
 app.include_router(announcements_router)
 app.include_router(complaints_router)
+app.include_router(products_router)
+app.include_router(orders_router)
 
 
 @app.api_route("/health", methods=["GET", "HEAD"], tags=["Health"])

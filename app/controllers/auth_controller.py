@@ -31,3 +31,10 @@ async def refresh_token_controller(
     result = await auth_service.refresh_tokens(refresh_token, db)
     _set_token_headers(response, result)
     return result
+
+
+async def logout_controller(
+    refresh_token: str,
+    db: AsyncIOMotorDatabase,
+) -> None:
+    await auth_service.logout_user(refresh_token, db)

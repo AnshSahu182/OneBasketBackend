@@ -1,12 +1,21 @@
+import re
 from datetime import datetime, timezone
 
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
 
-from app.models.schemas import ResidentCreate, ResidentUpdate, UserResponse
+from app.core.pagination import build_next_cursor, parse_cursor
+from app.models.schemas import (
+    ResidentCreate,
+    ResidentPageResponse,
+    ResidentUpdate,
+    UserResponse,
+    UserSelfUpdate,
+)
 
 
 def _parse_object_id(value: str, label: str = "user_id") -> ObjectId:
@@ -31,6 +40,7 @@ def _to_user_response(doc: dict, society_name: str | None = None) -> UserRespons
         role=doc["role"],
         flat_no=doc.get("flat_no", ""),
         wing_no=doc.get("wing_no", ""),
+        building=doc.get("building"),
         gov_wings=gov_wings,
         society_id=str(society_id) if society_id is not None else None,
         society_name=society_name,
@@ -68,6 +78,23 @@ async def get_profile(user_id: str, db: AsyncIOMotorDatabase) -> UserResponse:
     return _to_user_response(user, society_name)
 
 
+async def update_profile(
+    user_id: str,
+    body: UserSelfUpdate,
+    db: AsyncIOMotorDatabase,
+) -> UserResponse:
+    oid = _parse_object_id(user_id)
+    updated = await db["users"].find_one_and_update(
+        {"_id": oid},
+        {"$set": {"name": body.name, "updated_at": datetime.now(timezone.utc)}},
+        return_document=True,
+    )
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    society_name = await _get_society_name(updated.get("society_id"), db)
+    return _to_user_response(updated, society_name)
+
+
 async def create_resident(
     body: ResidentCreate,
     society_id: str | None,
@@ -94,6 +121,7 @@ async def create_resident(
         "role": "resident",
         "flat_no": body.flat_no,
         "wing_no": body.wing_no,
+        "building": body.building,
         "society_id": society_oid,
         "created_at": now,
         "updated_at": now,
@@ -113,15 +141,19 @@ async def create_resident(
 async def list_residents(
     society_id: str | None,
     secretary_id: str,
+    search: str | None,
     flat_no: str | None,
     wing_no: str | None,
+    cursor: str | None,
+    limit: int,
     db: AsyncIOMotorDatabase,
-) -> list[UserResponse]:
+) -> ResidentPageResponse:
     if not society_id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Secretary is not assigned to a society",
         )
+    offset = parse_cursor(cursor)
     society_oid = _parse_object_id(society_id, "society_id")
     gov_wings = await _get_governed_wings(secretary_id, db)
     query: dict = {"society_id": society_oid, "role": "resident"}
@@ -130,16 +162,60 @@ async def list_residents(
     if gov_wings:
         if wing_no:
             if wing_no not in gov_wings:
-                return []
+                return ResidentPageResponse(items=[], next_cursor=None)
             query["wing_no"] = wing_no
         else:
             query["wing_no"] = {"$in": gov_wings}
     elif wing_no:
         query["wing_no"] = wing_no
 
+    if search:
+        pattern = re.escape(search.strip())
+        if pattern:
+            regex = {"$regex": pattern, "$options": "i"}
+            query["$or"] = [
+                {"name": regex},
+                {"flat_no": regex},
+                {"phone_number": regex},
+            ]
+
     society_name = await _get_society_name(society_oid, db)
-    cursor = db["users"].find(query)
-    return [_to_user_response(doc, society_name) async for doc in cursor]
+    db_cursor = (
+        db["users"]
+        .find(query)
+        .sort("_id", ASCENDING)
+        .skip(offset)
+        .limit(limit + 1)
+    )
+    docs = [doc async for doc in db_cursor]
+    next_cursor = build_next_cursor(offset, limit, len(docs))
+    items = [_to_user_response(doc, society_name) for doc in docs[:limit]]
+    return ResidentPageResponse(items=items, next_cursor=next_cursor)
+
+
+async def get_resident(
+    user_id: str,
+    society_id: str | None,
+    secretary_id: str,
+    db: AsyncIOMotorDatabase,
+) -> UserResponse:
+    if not society_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Secretary is not assigned to a society",
+        )
+    oid = _parse_object_id(user_id)
+    society_oid = _parse_object_id(society_id, "society_id")
+    gov_wings = await _get_governed_wings(secretary_id, db)
+    filter_query: dict = {"_id": oid, "society_id": society_oid, "role": "resident"}
+    if gov_wings:
+        filter_query["wing_no"] = {"$in": gov_wings}
+
+    doc = await db["users"].find_one(filter_query)
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resident not found")
+    society_name = await _get_society_name(society_oid, db)
+    return _to_user_response(doc, society_name)
 
 
 async def update_resident(

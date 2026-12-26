@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from enum import Enum
-from typing import Callable
+from typing import Any
 
 from fastapi import Depends, HTTPException, status
 
@@ -18,6 +19,7 @@ class Permission(str, Enum):
 
     RESIDENT_CRUD = "resident:crud"
     PROFILE_READ = "profile:read"
+    PROFILE_UPDATE = "profile:update"
 
     ANNOUNCEMENT_WRITE = "announcement:write"
     ANNOUNCEMENT_READ = "announcement:read"
@@ -28,37 +30,52 @@ class Permission(str, Enum):
     COMPLAINT_DELETE_OWN = "complaint:delete_own"
     COMPLAINT_RESOLVE = "complaint:resolve"
 
+    PRODUCT_READ = "product:read"
+    ORDER_CREATE = "order:create"
+    ORDER_READ_MINE = "order:read_mine"
+    ORDER_READ_SOCIETY = "order:read_society"
+    ORDER_READ_DETAIL = "order:read_detail"
+
 
 ROLE_PERMISSIONS: dict[Role, set[Permission]] = {
     Role.ADMIN: {
         Permission.SOCIETY_CREATE,
         Permission.USERS_BULK_UPLOAD,
         Permission.PROFILE_READ,
+        Permission.PROFILE_UPDATE,
     },
     Role.SECRETARY: {
         Permission.PROFILE_READ,
+        Permission.PROFILE_UPDATE,
         Permission.RESIDENT_CRUD,
         Permission.ANNOUNCEMENT_WRITE,
         Permission.ANNOUNCEMENT_READ,
         Permission.COMPLAINT_READ_ALL,
         Permission.COMPLAINT_RESOLVE,
+        Permission.ORDER_READ_SOCIETY,
+        Permission.ORDER_READ_DETAIL,
     },
     Role.RESIDENT: {
         Permission.PROFILE_READ,
+        Permission.PROFILE_UPDATE,
         Permission.ANNOUNCEMENT_READ,
         Permission.COMPLAINT_CREATE,
         Permission.COMPLAINT_READ_ALL,
         Permission.COMPLAINT_UPDATE_OWN,
         Permission.COMPLAINT_DELETE_OWN,
+        Permission.PRODUCT_READ,
+        Permission.ORDER_CREATE,
+        Permission.ORDER_READ_MINE,
+        Permission.ORDER_READ_DETAIL,
     },
 }
 
 
-def require_permission(perm: Permission | str) -> Callable:
+def require_permission(perm: Permission | str) -> Callable[..., Any]:
     """FastAPI dependency factory that checks if the current user's role has `perm`."""
     required = perm.value if isinstance(perm, Permission) else perm
 
-    async def _permission_checker(current_user: dict = Depends(get_current_user)) -> dict:
+    async def _permission_checker(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         role_str = current_user.get("role")
         try:
             role = Role(role_str)

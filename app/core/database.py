@@ -39,7 +39,15 @@ async def init_indexes(db: AsyncIOMotorDatabase) -> None:
     await db["users"].create_index([("society_id", ASCENDING)])
     await db["announcements"].create_index([("society_id", ASCENDING)])
     await db["complaints"].create_index([("society_id", ASCENDING)])
+    await db["complaint_photos"].create_index([("key", ASCENDING)], unique=True)
+    await db["complaint_photos"].create_index([("society_id", ASCENDING)])
     await db["otp_sessions"].create_index([("phone_number", ASCENDING)], unique=True)
+    await db["products"].create_index([("category", ASCENDING), ("name", ASCENDING)])
+    await db["orders"].create_index([("society_id", ASCENDING), ("resident_id", ASCENDING)])
+    await db["order_idempotency"].create_index(
+        [("society_id", ASCENDING), ("resident_id", ASCENDING), ("key", ASCENDING)],
+        unique=True,
+    )
 
 
 async def seed_default_admin(db: AsyncIOMotorDatabase) -> None:
